@@ -22,6 +22,8 @@
 
 19. [x] Add hourly EDCR snapshots with retention and a separate tailnet-only directory Serve instance (default HTTPS 9443; dedicated `tailscale_serve_edcr_markets` tag).
 
+20. [x] Add CI-gated EDCR auto-update timer, smoke/health checks and commit/database rollback (local validation only; VPS deployment pending).
+
 ## Plan Overview
 - Build an idempotent Ansible play that provisions a fresh Debian 13 droplet for the blog, proxy, and analytics stack, aligning with the documented migration plan while skipping any migration of existing data.
 - Reuse existing `core`, `deploy_user`, and `ssh_hardening` roles before introducing the new roles that cover firewalling, web proxying, certificate management, and analytics services.
@@ -42,6 +44,7 @@
 - **`umami_nginx`**: Provide analytics nginx site with restricted dashboard access (configurable subnet/IP allowlist) and public tracking endpoints, enable site, reload service.
 - **`tailscale_serve`**: Deploy and manage a dedicated Tailscale Serve systemd unit for Umami and a separate private EDCR snapshot directory instance; apply unit changes within each instance to avoid shared handler collisions.
 - **`edcr_eddn_listener`**: Install uv, check out EDControlRoom to `/opt/edcontrolroom`, `uv sync --frozen --no-dev` into `/var/lib/edcontrolroom/venv` as the `edcontrolroom` user, and run `tools/eddn_listen.py` as an enabled, restart-on-failure unit writing `/var/lib/edcontrolroom/markets.sqlite3`.
+- The EDCR role now clones only on bootstrap; `edcr-auto-update.service` owns subsequent ref changes under flock, both on the ten-minute timer and after role deployment. Pause with `systemctl disable --now edcr-auto-update.timer`, and set `edcr_eddn_listener_auto_update: false` to retain the pause across Ansible runs. See [role notes](roles/edcr_eddn_listener/README.md) for CI gating, rollback and settings.
 - **`backups`**: Deploy Postgres dump script and cron job cleaning old backups.
 
 ## Main Playbook Flow

@@ -47,6 +47,7 @@
     repo: "{{ edcr_eddn_listener_repo_url }}"
     dest: "{{ edcr_eddn_listener_checkout }}"
     version: "{{ edcr_eddn_listener_version }}"
+    update: false
   register: edcr_eddn_listener_checkout_result
   notify: Restart edcr eddn listener
 
@@ -117,3 +118,66 @@
     enabled: true
     state: "{{ 'restarted' if edcr_eddn_listener_snapshot_units is changed else 'started' }}"
     daemon_reload: true
+
+- name: Create root-owned edcr auto-update state directory
+  become: true
+  ansible.builtin.file:
+    path: "{{ edcr_eddn_listener_state_dir }}/auto-update"
+    state: directory
+    owner: root
+    group: root
+    mode: '0700'
+
+- name: Install edcr auto-update script
+  become: true
+  ansible.builtin.copy:
+    src: edcr_auto_update.py
+    dest: /usr/local/lib/edcr_auto_update.py
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Configure edcr auto-update environment
+  become: true
+  ansible.builtin.template:
+    src: edcr-auto-update.env.j2
+    dest: /etc/edcr-auto-update.env
+    owner: root
+    group: root
+    mode: '0600'
+  no_log: true
+
+- name: Deploy edcr auto-update units
+  become: true
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: '0644'
+  loop:
+    - edcr-auto-update.service
+    - edcr-auto-update.timer
+  register: edcr_eddn_listener_auto_update_units
+
+- name: Apply listener configuration before invoking the updater
+  ansible.builtin.meta: flush_handlers
+
+- name: Manage edcr auto-update timer
+  become: true
+  ansible.builtin.systemd:
+    name: edcr-auto-update.timer
+    enabled: "{{ edcr_eddn_listener_auto_update }}"
+    state: >-
+      {{ ('restarted' if edcr_eddn_listener_auto_update_units is changed else 'started')
+         if edcr_eddn_listener_auto_update else 'stopped' }}
+    daemon_reload: true
+
+- name: Update EDControlRoom through the shared updater lock
+  become: true
+  ansible.builtin.systemd:
+    name: edcr-auto-update.service
+    state: started
+  when:
+    - edcr_eddn_listener_auto_update
+    - not ansible_check_mode

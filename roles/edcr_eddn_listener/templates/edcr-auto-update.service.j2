@@ -1,0 +1,14 @@
+# Managed by Ansible
+[Unit]
+Description=Deploy CI-approved EDControlRoom revisions
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+EnvironmentFile=/etc/edcr-auto-update.env
+ExecStart=/usr/bin/python3 /usr/local/lib/edcr_auto_update.py
+# Sync, migration, health checks and rollback may each take minutes.
+TimeoutStartSec=infinity
+UMask=0077

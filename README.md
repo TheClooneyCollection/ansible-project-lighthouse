@@ -82,8 +82,11 @@ ansible-playbook -i inventory/hosts.yml main.yml --limit debian_lighthouse --tag
 ansible-playbook -i inventory/hosts.yml main.yml --limit debian_lighthouse --tags edcr_eddn_listener,tailscale_serve_edcr_markets
 ```
 
-This also updates the EDControlRoom checkout/dependencies and may restart its listener.
-Only the snapshot timer is enabled/started; the snapshot service is not explicitly
+This bootstraps the checkout once; subsequent updates run through the CI-gated
+`edcr-auto-update.service` and its ten-minute timer. See the [role notes](roles/edcr_eddn_listener/README.md)
+for rollback, settings, and pausing with `systemctl disable --now edcr-auto-update.timer`.
+Deploy only after the tracked ref includes `eddn_listen.py --check` and migration backups.
+The snapshot timer is enabled/started; the snapshot service is not explicitly
 started during deployment. `Persistent=true` may catch up a missed scheduled run.
 For the first snapshot, run `sudo systemctl start edcr-market-snapshot.service` on
 the host after deploying. No reboot is required.

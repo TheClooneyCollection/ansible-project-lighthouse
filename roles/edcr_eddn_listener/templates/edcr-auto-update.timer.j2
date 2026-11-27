@@ -1,0 +1,11 @@
+# Managed by Ansible
+[Unit]
+Description=Check for CI-approved EDControlRoom updates
+
+[Timer]
+OnBootSec=5min
+OnUnitInactiveSec={{ edcr_eddn_listener_auto_update_interval }}
+RandomizedDelaySec=60
+
+[Install]
+WantedBy=timers.target

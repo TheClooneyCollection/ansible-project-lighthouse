@@ -3,7 +3,7 @@ edcr_eddn_listener_service_name: edcr-eddn-listen
 edcr_eddn_listener_user: edcontrolroom
 edcr_eddn_listener_group: edcontrolroom
 edcr_eddn_listener_repo_url: https://github.com/TheClooneyCollection/EDControlRoom.git
-# Branch or tag to track; the checkout is fast-forwarded to it on every run
+# Branch or tag to track; existing checkouts move only through the CI-gated updater
 edcr_eddn_listener_version: main
 edcr_eddn_listener_checkout: /opt/edcontrolroom
 # Stable path: the hub reads this database over Tailscale later
@@ -16,6 +16,7 @@ edcr_eddn_listener_packages:
   - curl
   - git
   - git-lfs
+  - python3
 
 edcr_eddn_listener_uv_version: "0.9.0"
 edcr_eddn_listener_uv_bin: /usr/local/bin/uv
@@ -34,3 +35,11 @@ edcr_eddn_listener_snapshot_dir: "{{ edcr_eddn_listener_state_dir }}/snapshots"
 edcr_eddn_listener_snapshot_keep: 3
 edcr_eddn_listener_snapshot_schedule: hourly
 edcr_eddn_listener_snapshot_https_port: 9443
+
+# Only the updater moves an existing checkout; Ansible bootstraps it once.
+edcr_eddn_listener_auto_update: true
+edcr_eddn_listener_auto_update_interval: 10min
+edcr_eddn_listener_auto_update_ci_workflow: Tests
+edcr_eddn_listener_auto_update_health_timeout_s: 600
+edcr_eddn_listener_auto_update_discord_webhook: ""
+edcr_eddn_listener_auto_update_repo: TheClooneyCollection/EDControlRoom
