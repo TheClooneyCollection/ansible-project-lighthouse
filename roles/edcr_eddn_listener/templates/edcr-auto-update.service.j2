@@ -11,4 +11,6 @@ EnvironmentFile=/etc/edcr-auto-update.env
 ExecStart=/usr/bin/python3 /usr/local/lib/edcr_auto_update.py
 # Sync, migration, health checks and rollback may each take minutes.
 TimeoutStartSec=infinity
-UMask=0077
+UMask=0022
+StateDirectory=edcr-auto-update
+StateDirectoryMode=0700

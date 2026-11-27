@@ -122,7 +122,7 @@
 - name: Create root-owned edcr auto-update state directory
   become: true
   ansible.builtin.file:
-    path: "{{ edcr_eddn_listener_state_dir }}/auto-update"
+    path: /var/lib/edcr-auto-update
     state: directory
     owner: root
     group: root

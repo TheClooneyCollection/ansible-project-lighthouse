@@ -13,7 +13,10 @@ the previous run finishes, with up to 60 seconds jitter. The ref is
 `edcr_eddn_listener_version` (default `main`; a pinned tag also works). Only that
 ref's tip with a successful push-triggered `Tests` workflow deploys. A missing or
 running workflow waits; a failed workflow or rejected deployment is skipped until
-the tip changes. Rerunning CI on a rejected SHA does not clear that rejection.
+the tip changes. Rerunning CI on a rejected SHA does not clear that rejection:
+push a new commit, or delete `/var/lib/edcr-auto-update/state.json` while the updater is idle to retry.
+Do not delete state with a pending `needs_rollback` marker; repair the recovery
+failure first and rerun the updater.
 The API uses no token, so temporary network errors/rate limits defer the update.
 
 The updater fetches, resets to the approved commit, syncs dependencies and runs
@@ -21,8 +24,9 @@ The updater fetches, resets to the approved commit, syncs dependencies and runs
 checkout/dependencies without stopping the listener. Before restart it pauses the
 snapshot timer and waits for any in-flight snapshot to finish. Health requires
 `Listening to` in the current systemd invocation's journal, then 30 seconds with
-an active listener and unchanged PID, restart count and invocation ID. The health
-timeout is 600 seconds by default (including the stability window).
+an active listener and unchanged PID and invocation ID. The restart count must
+remain unchanged from immediately after restart, including the startup wait.
+The health timeout is 600 seconds by default (including the stability window).
 
 On failed health the updater stops the listener, restores `<db>.pre-v<to>` when
 `--check` predicted a schema migration, drops stale WAL/SHM files, restores the old
@@ -32,8 +36,13 @@ error instead of running old code against the upgraded database. An unhealthy
 previous listener keeps its systemd restart-on-failure policy. The snapshot timer
 is resumed when recovery finishes. Updates, skips and rollbacks go to the journal.
 
-State (`deployed`, `previous`, `rejected`) and the exclusive flock lock live in
-`<state_dir>/auto-update/`. The root-owned environment file
+State (`deployed`, `previous`, `rejected`, and pending `needs_rollback`) and the
+exclusive flock lock live in `/var/lib/edcr-auto-update/` (root 0700), outside the
+service-user-owned listener state directory. Failed recovery is retried on the
+next invocation before any already-deployed/rejected skip, even if HEAD still
+points to the rejected candidate. Service-user commands receive a clean
+environment without the webhook or other `EDCR_*` settings. The updater uses umask 0022 so checkout files written by root
+remain readable by the listener. The root-owned environment file
 `/etc/edcr-auto-update.env` has mode 0600. Set
 `edcr_eddn_listener_auto_update_discord_webhook` in vault to enable best-effort
 Discord notifications; the default empty value sends nothing. Other defaults:

@@ -60,7 +60,8 @@ class Updater:
         return self.command('git', '-C', self.c.checkout, *args)
 
     def uv(self, *args):
-        return self.command('runuser', '-u', self.c.user, '--', 'env',
+        return self.command('runuser', '-u', self.c.user, '--', 'env', '-i',
+                            'PATH=/usr/local/bin:/usr/bin:/bin',
                             'HOME=' + self.c.state_dir,
                             'UV_PROJECT_ENVIRONMENT=' + self.c.venv,
                             self.c.uv, *args)
@@ -76,10 +77,12 @@ class Updater:
             'show', unit, '--property=ActiveState,MainPID,NRestarts,InvocationID').splitlines()
                     if '=' in line)
 
-    def healthy(self):
+    def healthy(self, initial_restarts):
         deadline = self.now() + self.c.health_timeout
         while self.now() < deadline:
             status = self.service_status(self.c.listener)
+            if initial_restarts is None or status.get('NRestarts') != initial_restarts:
+                return False
             invocation = status.get('InvocationID', '')
             if status.get('ActiveState') == 'active' and status.get('MainPID', '0') != '0' and invocation:
                 journal = self.command('journalctl', '--no-pager', '-o', 'cat',
@@ -90,6 +93,7 @@ class Updater:
                     self.sleep(30)
                     after = self.service_status(self.c.listener)
                     return (after.get('ActiveState') == 'active' and
+                            after.get('NRestarts') == initial_restarts and
                             all(after.get(key) == status.get(key)
                                 for key in ('MainPID', 'NRestarts', 'InvocationID')))
             self.sleep(min(5, max(0, deadline - self.now())))
@@ -116,8 +120,49 @@ class Updater:
             return 'pending'
         return 'success' if latest['conclusion'] == 'success' else 'failed'
 
+    def restart_healthy(self):
+        self.systemctl('restart', self.c.listener)
+        initial = self.service_status(self.c.listener)
+        return self.healthy(initial.get('NRestarts'))
+
+    def recover(self, state):
+        recovery = state['needs_rollback']
+        previous = recovery['previous']
+        try:
+            if recovery['restarted']:
+                self.systemctl('stop', self.c.listener)
+                if recovery['migration']:
+                    self.restore_database(recovery['before'], recovery['after'])
+            self.git('reset', '--hard', previous)
+            self.sync()
+            if recovery['restarted'] and not self.restart_healthy():
+                raise RuntimeError('previous listener also failed health check')
+            del state['needs_rollback']
+            state['deployed'] = previous
+            self.save_state(state)
+            self.report('rolled back: ' + state['rejected'] + ' -> ' + previous)
+        except Exception as error:
+            # The durable marker is checked before HEAD/rejected skip checks.
+            self.report('CRITICAL: rollback failed; will retry: ' + str(error))
+            raise
+
+    def mark_rollback(self, state, target, previous, *, restarted, migration, before, after):
+        state['rejected'] = target
+        state['needs_rollback'] = dict(previous=previous, restarted=restarted,
+                                       migration=migration, before=before, after=after)
+        self.save_state(state)
+
     def update(self):
         state = self.load_state()
+        if state.get('needs_rollback'):
+            # Resume recovery even when HEAD still equals the rejected candidate.
+            self.systemctl('stop', self.c.snapshot_timer)
+            try:
+                self.wait_snapshot()
+                self.recover(state)
+                return 0
+            finally:
+                self.systemctl('start', self.c.snapshot_timer)
         previous = self.git('rev-parse', 'HEAD')
         self.git('fetch', 'origin', self.c.ref)
         target = self.git('rev-parse', 'FETCH_HEAD^{commit}')
@@ -146,11 +191,10 @@ class Updater:
                 raise RuntimeError('database newer than candidate')
         except Exception as error:
             # The listener is still running: put its checkout and dependencies back.
-            self.git('reset', '--hard', previous)
-            self.sync()
-            state['rejected'] = target
-            self.save_state(state)
+            self.mark_rollback(state, target, previous, restarted=False,
+                               migration=False, before=0, after=0)
             self.report('rollback before restart: ' + target + ': ' + str(error))
+            self.recover(state)
             return 1
 
         timer_stopped = False
@@ -163,8 +207,7 @@ class Updater:
             if migration:
                 self.prepare_backup(after)
             restarted = True  # restart may stop the old process then fail
-            self.systemctl('restart', self.c.listener)
-            if not self.healthy():
+            if not self.restart_healthy():
                 raise RuntimeError('candidate failed health check')
             state.update(deployed=target, previous=previous, rejected=None)
             self.save_state(state)
@@ -172,24 +215,9 @@ class Updater:
             return 0
         except Exception as error:
             self.report('rollback: ' + target + ': ' + str(error))
-            state['rejected'] = target
-            self.save_state(state)
-            try:
-                if restarted:
-                    self.systemctl('stop', self.c.listener)
-                    if migration:
-                        self.restore_database(before, after)
-                self.git('reset', '--hard', previous)
-                self.sync()
-                if restarted:
-                    self.systemctl('restart', self.c.listener)
-                    if not self.healthy():
-                        raise RuntimeError('previous listener also failed health check')
-                self.report('rolled back: ' + target + ' -> ' + previous)
-            except Exception as rollback_error:
-                # Keep restart-on-failure enabled; do not mask the failed recovery.
-                self.report('CRITICAL: rollback failed: ' + str(rollback_error))
-                raise
+            self.mark_rollback(state, target, previous, restarted=restarted,
+                               migration=migration, before=before, after=after)
+            self.recover(state)
             return 1
         finally:
             if timer_stopped:
@@ -215,7 +243,7 @@ def restore_database(db, before, after):
 def main():
     config = Config.from_env(os.environ)
     # Keep updater bookkeeping separate from the listener database and venv.
-    state_dir = Path(config.state_dir) / 'auto-update'
+    state_dir = Path('/var/lib/edcr-auto-update')
     state_dir.mkdir(mode=0o700, exist_ok=True)
     state_path = state_dir / 'state.json'
 

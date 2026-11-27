@@ -39,6 +39,11 @@ class Host:
         self.restart_failure = False
         self.restart_count = 0
         self.http_error = False
+        self.fail_stop = False
+        self.fail_restore = False
+        self.fail_reset = set()
+        self.startup_restart = False
+        self.child_environments = []
         self.runs = [dict(name='Tests', head_sha='new', event='push', run_number=1,
                           run_attempt=1, id=1, status='completed', conclusion='success')]
         self.config = updater.Config('owner/repo', 'main', '/checkout', '/venv', '/db',
@@ -55,9 +60,22 @@ class Host:
             if command == ['rev-parse', 'FETCH_HEAD^{commit}']:
                 return self.target
             if command[:2] == ['reset', '--hard']:
+                if command[2] in self.fail_reset:
+                    raise RuntimeError('reset failed')
                 self.head = command[2]
                 return ''
         if args[0] == 'runuser':
+            environment = {'EDCR_WEBHOOK': 'secret', 'EDCR_REF': 'main'}
+            values = args[args.index('env') + 1:]
+            if values[0] == '-i':
+                environment.clear()
+                values = values[1:]
+            for value in values:
+                if '=' not in value:
+                    break
+                key, contents = value.split('=', 1)
+                environment[key] = contents
+            self.child_environments.append(environment)
             if 'sync' in args:
                 if self.head in self.fail_sync:
                     raise RuntimeError('sync failed')
@@ -76,13 +94,16 @@ class Host:
                     return 'ActiveState=' + active
                 active = self.process not in self.unhealthy and self.process is not None
                 churn = self.churn and self.clock >= 30 and self.process == 'new'
+                early = self.startup_restart and self.clock >= 5 and self.process == 'new'
                 return (f'ActiveState={"active" if active else "activating"}\n'
-                        f'MainPID={2 if churn else 1}\nNRestarts={int(churn)}\n'
+                        f'MainPID={2 if churn else 1}\nNRestarts={int(churn or early)}\n'
                         f'InvocationID={self.process}-{self.restart_count}')
             if unit == 'snapshot.timer':
                 self.timer = command == 'start'
                 return ''
             if unit == 'listener.service' and command == 'stop':
+                if self.fail_stop:
+                    raise RuntimeError('stop failed')
                 self.process = None
                 return ''
             if unit == 'listener.service' and command == 'restart':
@@ -97,6 +118,8 @@ class Host:
                         self.schema = self.code_schema
                 return ''
         if args[0] == 'journalctl':
+            if self.startup_restart and self.process == 'new' and self.clock < 10:
+                return ''
             return '' if self.no_log and self.process == 'new' else 'Listening to EDDN'
         raise AssertionError('unexpected command: ' + repr(args))
 
@@ -117,6 +140,8 @@ class Host:
         self.backup = None
 
     def restore_database(self, before, after):
+        if self.fail_restore:
+            raise RuntimeError('restore failed')
         if self.backup is not None:
             self.schema = self.backup
             self.restored = True
@@ -239,6 +264,64 @@ class DeploymentTests(unittest.TestCase):
                 self.assertEqual(host.state['rejected'], 'new')
                 self.assertFalse(host.restored)
                 self.assertTrue(host.timer)
+
+    def test_service_user_commands_do_not_receive_updater_secrets(self):
+        host = Host()
+        self.assertEqual(host.update(), 0)
+        self.assertTrue(host.child_environments)
+        for environment in host.child_environments:
+            self.assertFalse(any(key.startswith('EDCR_') for key in environment))
+            self.assertEqual(environment['HOME'], '/state')
+            self.assertEqual(environment['UV_PROJECT_ENVIRONMENT'], '/venv')
+            self.assertIn('/usr/bin', environment['PATH'])
+
+    def test_restart_during_startup_rejects_an_eventually_stable_candidate(self):
+        host = Host()
+        host.startup_restart = True
+        self.assertEqual(host.update(), 1)
+        self.assertEqual((host.head, host.process), ('old', 'old'))
+        self.assertEqual(host.state['rejected'], 'new')
+
+    def test_failed_recovery_retries_before_already_deployed_or_rejected_skip(self):
+        for failure in ('stop', 'restore', 'reset', 'sync'):
+            with self.subTest(failure=failure):
+                host = Host()
+                host.code_schema = 2
+                host.unhealthy.add('new')
+                host.fail_stop = failure == 'stop'
+                host.fail_restore = failure == 'restore'
+                if failure == 'reset':
+                    host.fail_reset.add('old')
+                if failure == 'sync':
+                    host.fail_sync.add('old')
+                with self.assertRaisesRegex(RuntimeError, 'failed'):
+                    host.update()
+                self.assertIn('needs_rollback', host.state)
+                self.assertEqual(host.state['rejected'], 'new')
+                if failure in ('stop', 'restore', 'reset'):
+                    self.assertEqual(host.head, 'new')
+                host.fail_stop = host.fail_restore = False
+                host.fail_reset.clear()
+                host.fail_sync.clear()
+                # Recovery works without network, even with rejected HEAD.
+                host.http_error = True
+                self.assertEqual(host.update(), 0)
+                self.assertEqual((host.head, host.process, host.schema), ('old', 'old', 1))
+                self.assertNotIn('needs_rollback', host.state)
+                self.assertEqual(host.state['deployed'], 'old')
+                self.assertTrue(host.timer)
+
+    def test_smoke_rollback_sync_failure_is_retried_without_listener_restart(self):
+        host = Host()
+        host.fail_sync.update(('old', 'new'))
+        with self.assertRaisesRegex(RuntimeError, 'sync failed'):
+            host.update()
+        self.assertIn('needs_rollback', host.state)
+        host.fail_sync.clear()
+        self.assertEqual(host.update(), 0)
+        self.assertEqual((host.head, host.process), ('old', 'old'))
+        self.assertEqual(host.restart_count, 0)
+        self.assertNotIn('needs_rollback', host.state)
 
     def test_short_deadline_does_not_waive_stability_window(self):
         host = Host()
