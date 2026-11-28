@@ -172,6 +172,8 @@
       {{ ('restarted' if edcr_eddn_listener_auto_update_units is changed else 'started')
          if edcr_eddn_listener_auto_update else 'stopped' }}
     daemon_reload: true
+  # Check mode cannot create the units, so systemd would not find a new timer.
+  when: not (ansible_check_mode and edcr_eddn_listener_auto_update_units is changed)
 
 - name: Update EDControlRoom through the shared updater lock
   become: true
